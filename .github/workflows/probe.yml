@@ -1,0 +1,22 @@
+name: Build IPA (Theos Docker run)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe docker images
+        run: |
+          echo "=== 尝试 pull xkou/theos ==="
+          docker pull xkou/theos:latest 2>&1 | tail -10 || echo "PULL FAILED"
+          echo ""
+          echo "=== 尝试 pull theos/theos ==="
+          docker pull theos/theos:latest 2>&1 | tail -10 || echo "PULL FAILED"
+          echo ""
+          echo "=== 列出镜像 ==="
+          docker images

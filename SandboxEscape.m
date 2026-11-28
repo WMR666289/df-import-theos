@@ -14,6 +14,8 @@
 #import <sys/stat.h>
 #import <dirent.h>
 #import <fcntl.h>
+#import <errno.h>
+#import <string.h>
 #import <unistd.h>
 // theos 的 SDK 里没有 xpc 头，手写声明 + dlsym
 typedef void *xpc_object_t;
@@ -181,13 +183,27 @@ static BOOL QueryEscape(uint64_t classID, NSString *ident, NSString *caches,
         p_set_part(q, 3);              // 3 = Library/Caches
         p_set_flags(q, flags[fi]);
 
-        // 配置完查询之后，再把 Caches 换成符号链接
-        NSFileManager *fm = [NSFileManager defaultManager];
-        [fm removeItemAtPath:caches error:nil];
-        if (![fm createSymbolicLinkAtPath:caches withDestinationPath:target error:nil]) {
-            if (p_query_free) p_query_free(q);
-            setErr(err, [NSString stringWithFormat:@"建符号链接失败: %@", caches]);
-            return NO;
+        // 配置完查询之后，再把 Caches 换成符号链接（用 POSIX + errno，失败能看到原因）
+        const char *cpath = [caches fileSystemRepresentation];
+        const char *tpath = [target fileSystemRepresentation];
+        // 确保父目录存在
+        NSString *parent = [caches stringByDeletingLastPathComponent];
+        [[NSFileManager defaultManager] createDirectoryAtPath:parent
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil error:nil];
+        unlink(cpath);                       // 先清掉旧的（文件/链接/空目录）
+        rmdir(cpath);                        // 目录也清
+        if (symlink(tpath, cpath) != 0) {
+            int e = errno;
+            // 目录还存在就强制删一次
+            [[NSFileManager defaultManager] removeItemAtPath:caches error:nil];
+            if (symlink(tpath, cpath) != 0) {
+                e = errno;
+                if (p_query_free) p_query_free(q);
+                setErr(err, [NSString stringWithFormat:@"建符号链接失败: %s (errno=%d)  链接=%s  目标=%s",
+                             strerror(e), e, cpath, tpath]);
+                return NO;
+            }
         }
 
         void *res = p_get_single(q);

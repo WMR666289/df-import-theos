@@ -96,14 +96,19 @@ BOOL SEInit(NSString **err) {
         "/usr/lib/system/libcontainer.dylib",
         NULL
     };
-    for (int i = 0; libs[i]; i++) {
-        gLib = dlopen(libs[i], RTLD_NOW);
-        if (gLib) break;
+    // 把所有能打开的库都收进来，符号从每个库里都去找
+    static void *handles[8];
+    int nH = 0;
+    for (int i = 0; libs[i] && nH < 7; i++) {
+        void *h = dlopen(libs[i], RTLD_NOW | RTLD_GLOBAL);
+        if (h) handles[nH++] = h;
     }
-    if (!gLib) {
-        setErr(err, @"三个候选库都加载失败（dlopen 全失败）");
+    handles[nH++] = RTLD_DEFAULT;   // 兜底：全局符号表
+    if (nH <= 1) {
+        setErr(err, @"候选库全加载失败");
         return NO;
     }
+    gLib = handles[0];
 
     // 2) 每个符号尝试多组候选名
     struct { void **slot; const char *names[4]; } table[] = {
@@ -119,8 +124,11 @@ BOOL SEInit(NSString **err) {
     NSMutableString *missing = [NSMutableString string];
     for (unsigned i = 0; i < sizeof(table)/sizeof(table[0]); i++) {
         for (int k = 0; k < 4 && table[i].names[k]; k++) {
-            void *sym = dlsym(gLib, table[i].names[k]);
-            if (sym) { *table[i].slot = sym; break; }
+            for (int hi = 0; hi < nH && !(*table[i].slot); hi++) {
+                void *sym = dlsym(handles[hi], table[i].names[k]);
+                if (sym) *table[i].slot = sym;
+            }
+            if (*table[i].slot) break;
         }
         if (*table[i].slot == NULL) {
             [missing appendFormat:@" %s", table[i].names[0]];

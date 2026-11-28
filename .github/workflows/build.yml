@@ -1,0 +1,80 @@
+name: Build IPA (Theos / Ubuntu)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show tree
+        run: find . -type f -not -path './.git/*' | sort
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make git curl xz-utils \
+            libssl-dev libplist-dev libplist++-dev \
+            libxml2-dev pkg-config zlib1g-dev \
+            libtinfo5 || sudo apt-get install -y libtinfo6
+
+      - name: Setup Theos
+        run: |
+          export THEOS=/opt/theos
+          sudo mkdir -p $THEOS
+          sudo chown -R $USER:$USER $THEOS
+          git clone --recursive --depth 1 https://github.com/theos/theos.git $THEOS
+          # ldid
+          git clone --depth 1 https://github.com/ProcursusTeam/ldid.git /tmp/ldid
+          cd /tmp/ldid && git submodule update --init --recursive || true
+          make -j$(nproc) CXXFLAGS="-std=c++20" || true
+          sudo cp -f ./ldid /usr/local/bin/ldid 2>/dev/null || true
+          ldid -v 2>&1 | head -2 || echo "ldid 可能未编译成功"
+          # iOS SDK
+          git clone --depth 1 https://github.com/theos/sdks.git /tmp/sdks
+          mkdir -p $THEOS/sdks
+          cp -r /tmp/sdks/*.sdk $THEOS/sdks/ 2>/dev/null || true
+          ls -d $THEOS/sdks/* 2>/dev/null | head -10
+
+      - name: Build with Theos
+        env:
+          THEOS: /opt/theos
+        run: |
+          export PATH=$THEOS/bin:$PATH
+          make clean || true
+          make package FINALPACKAGE=1 2>&1 | tee build.log | tail -120
+
+      - name: Package IPA
+        run: |
+          set -e
+          APP=$(find .theos -name "*.app" -type d | head -1)
+          echo "APP=$APP"
+          if [ -z "$APP" ]; then echo "未找到 .app"; ls -R .theos || true; exit 1; fi
+          ls -la "$APP"
+          rm -rf Payload DeltaForceImporter.ipa
+          mkdir -p Payload
+          cp -r "$APP" Payload/
+          zip -qr DeltaForceImporter.ipa Payload
+          ls -lh DeltaForceImporter.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeltaForceImporter-ipa
+          path: DeltaForceImporter.ipa
+          retention-days: 30
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 7
+          if-no-files-found: ignore

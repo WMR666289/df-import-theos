@@ -8,7 +8,7 @@
 #import <sys/stat.h>
 #import <unistd.h>
 
-@interface ViewController () <UITableViewDataSource, UITableViewDelegate>
+@interface ViewController () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
 @property (nonatomic, strong) UILabel *lblDir;
 @property (nonatomic, strong) UILabel *lblTarget;
 @property (nonatomic, strong) UILabel *lblSrc;
@@ -18,6 +18,7 @@
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, strong) UIButton *btnImport;
 @property (nonatomic, strong) UIButton *btnRollback;
+@property (nonatomic, strong) UITextField *pathField;
 @property (nonatomic, copy)   NSString *paksDir;
 @property (nonatomic, copy)   NSString *selectedTarget;
 @property (nonatomic, copy)   NSString *srcPak;
@@ -95,6 +96,19 @@
     self.lblProg.textColor = [UIColor secondaryLabelColor];
     [self.view addSubview:self.lblProg];
     y += 30;
+
+    // 源 pak 路径输入框（巨魔脱沙盒，可以直接读任意路径）
+    self.pathField = [[UITextField alloc] initWithFrame:CGRectMake(8, y, w, 30)];
+    self.pathField.placeholder = @"/var/mobile/new.pak";
+    self.pathField.text = @"/var/mobile/new.pak";
+    self.pathField.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    self.pathField.borderStyle = UITextBorderStyleRoundedRect;
+    self.pathField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.pathField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.pathField.returnKeyType = UIReturnKeyDone;
+    self.pathField.delegate = (id)self;
+    [self.view addSubview:self.pathField];
+    y += 36;
 
     // 表：游戏里的 pak
     CGFloat th = 110;
@@ -244,6 +258,23 @@
         });
         [self log:@"✓ Documents 里的 pak: %lu 个", (unsigned long)lp.count];
 
+        NSString *typed = [self.pathField.text stringByTrimmingCharactersInSet:
+                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (typed.length) {
+            BOOL ex = [[NSFileManager defaultManager] fileExistsAtPath:typed];
+            NSDictionary *at = ex ? [[NSFileManager defaultManager] attributesOfItemAtPath:typed error:nil] : nil;
+            if (ex) {
+                unsigned long long sz = [at[NSFileSize] unsignedLongLongValue];
+                [self log:@"✓ 路径框可用: %@  (%.1f MB)", typed, sz / 1048576.0];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    self.srcPak = typed;
+                    [self refreshStatus];
+                });
+            } else {
+                [self log:@"✗ 路径框里的文件不存在: %@", typed];
+            }
+        }
+
         [self setBusy:NO];
     });
 }
@@ -306,8 +337,17 @@
 #pragma mark - ④ 导入
 
 - (void)doImport {
+    // 路径框优先
+    NSString *typed = [self.pathField.text stringByTrimmingCharactersInSet:
+                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (typed.length && [[NSFileManager defaultManager] fileExistsAtPath:typed]) {
+        self.srcPak = typed;
+    }
     if (!self.paksDir.length || !self.selectedTarget.length || !self.srcPak.length) {
         [self log:@"✗ 目录/目标/源 还没齐"];
+        if (typed.length && ![[NSFileManager defaultManager] fileExistsAtPath:typed]) {
+            [self log:@"  路径框里的文件不存在: %@", typed];
+        }
         return;
     }
     [self setBusy:YES];
@@ -402,6 +442,14 @@
         }
         [self setBusy:NO];
     });
+}
+
+#pragma mark - UITextField
+
+- (BOOL)textFieldShouldReturn:(UITextField *)tf {
+    [tf resignFirstResponder];
+    [self log:@"路径已更新: %@", tf.text];
+    return YES;
 }
 
 #pragma mark - Table

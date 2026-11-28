@@ -7,6 +7,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <sys/stat.h>
 #import <unistd.h>
+#import <dirent.h>
 
 @interface ViewController () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
 @property (nonatomic, strong) UILabel *lblDir;
@@ -175,6 +176,20 @@
     [self log:@"===== 诊断 ====="];
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
       @try {
+        // 先报环境，方便判断走的是哪条路径
+        NSOperatingSystemVersion osv = [[NSProcessInfo processInfo] operatingSystemVersion];
+        [self log:@"系统: iOS %ld.%ld.%ld   机型: %@",
+              (long)osv.majorVersion, (long)osv.minorVersion, (long)osv.patchVersion,
+              [[UIDevice currentDevice] model]];
+
+        BOOL canDirect = NO;
+        {
+            DIR *d = opendir("/private/var/containers/Bundle/Application");
+            if (d) { closedir(d); canDirect = YES; }
+        }
+        [self log:@"权限: %@", canDirect ? @"已脱沙盒（TrollStore/越狱签名生效）"
+                                        : @"仍有沙盒（普通签名，需要 worse_query 逃逸）"];
+
         [self log:@"-- 运行时 entitlements --"];
         [self log:@"%@", SEDumpEntitlements()];
 

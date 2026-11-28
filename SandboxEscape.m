@@ -12,9 +12,18 @@
 #import <dlfcn.h>
 #import <sandbox.h>
 
-// 部分 SDK 的 sandbox.h 没有导出这两个，手动声明
-extern int64_t sandbox_extension_consume(const char *token);
-extern void    sandbox_extension_release(int64_t handle);
+// sandbox_extension_consume 在部分 SDK 里没有导出，用 dlsym 取，避免符号缺失时崩溃
+typedef int64_t (*fn_consume)(const char *);
+typedef void    (*fn_release)(int64_t);
+static fn_consume p_consume = NULL;
+static fn_release p_release = NULL;
+static void LoadSandboxExt(void) {
+    if (p_consume) return;
+    void *h = dlopen("/usr/lib/system/libsystem_sandbox.dylib", RTLD_LAZY);
+    if (!h) h = RTLD_DEFAULT;
+    p_consume = (fn_consume)dlsym(h, "sandbox_extension_consume");
+    p_release = (fn_release)dlsym(h, "sandbox_extension_release");
+}
 
 #import <sys/stat.h>
 #import <dirent.h>
@@ -164,20 +173,25 @@ static NSString *RealAppGroupID(NSString **err) {
 
 // 列出运行时所有 entitlements（诊断用）
 NSString *SEDumpEntitlements(void) {
-    NSMutableString *out = [NSMutableString string];
-    LoadSecTask();
-    if (!p_task_self || !p_task_ents) return @"SecTask 符号不可用（dlsym 失败）";
-    SecTaskRef task = p_task_self(kCFAllocatorDefault);
-    if (!task) return @"SecTaskCreateFromSelf 返回 NULL";
-    CFDictionaryRef dict = p_task_ents(task, NULL, NULL);
-    if (dict) {
-        [out appendFormat:@"%@", (__bridge NSDictionary *)dict];
-        CFRelease(dict);
-    } else {
-        [out appendString:@"读不到 entitlements（可能签名时被剥离）"];
+    @try {
+        NSMutableString *out = [NSMutableString string];
+        LoadSecTask();
+        if (!p_task_self) return @"SecTaskCreateFromSelf 符号不可用";
+        SecTaskRef task = p_task_self(kCFAllocatorDefault);
+        if (!task) return @"SecTaskCreateFromSelf 返回 NULL";
+        NSString *res = nil;
+        if (p_task_ent) {
+            CFTypeRef v = p_task_ent(task, CFSTR("com.apple.security.application-groups"), NULL);
+            if (v) {
+                res = [NSString stringWithFormat:@"application-groups = %@", (__bridge id)v];
+                CFRelease(v);
+            }
+        }
+        CFRelease(task);
+        return res ?: @"读不到 application-groups（签名可能剥离了 entitlements）";
+    } @catch (NSException *e) {
+        return [NSString stringWithFormat:@"SEDumpEntitlements 异常: %@", e.reason];
     }
-    CFRelease(task);
-    return out;
 }
 
 // 判断当前进程是否已经能直接访问某路径（越狱 + platform-application 时成立）
@@ -258,14 +272,19 @@ BOOL SEGrantPath(NSString *targetPath, NSString **err) {
             if (!token) {
                 setErr(err, @"container_copy_sandbox_token 返回 NULL");
             } else {
-                int64_t h = sandbox_extension_consume(token);
+                LoadSandboxExt();
+                int64_t h = p_consume ? p_consume(token) : -999;
                 free(token);
                 if (h >= 0) {
                     [gHandles addObject:@(h)];
                     ok = YES;
                 } else {
-                    setErr(err, [NSString stringWithFormat:
-                                 @"sandbox_extension_consume 失败 handle=%lld", (long long)h]);
+                    if (h == -999) {
+                        setErr(err, @"sandbox_extension_consume 符号不存在（dlsym 失败）");
+                    } else {
+                        setErr(err, [NSString stringWithFormat:
+                                     @"sandbox_extension_consume 失败 handle=%lld", (long long)h]);
+                    }
                 }
             }
             if (p_result_release) p_result_release(r);

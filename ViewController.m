@@ -140,11 +140,17 @@
 
 - (void)onButton:(UIButton *)b {
     if (self.busy) return;
-    switch (b.tag) {
-        case 0: [self doDiagnose]; break;
-        case 1: [self doDetect];   break;
-        case 2: [self doImport];   break;
-        case 3: [self doRollback]; break;
+    @try {
+        switch (b.tag) {
+            case 0: [self doDiagnose]; break;
+            case 1: [self doDetect];   break;
+            case 2: [self doImport];   break;
+            case 3: [self doRollback]; break;
+        }
+    } @catch (NSException *e) {
+        [self log:@"‼️ 异常: %@ — %@", e.name, e.reason];
+        [self log:@"%@", [e callStackSymbols]];
+        [self setBusy:NO];
     }
 }
 
@@ -154,6 +160,7 @@
     [self setBusy:YES];
     [self log:@"===== 诊断 ====="];
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
+      @try {
         [self log:@"-- 运行时 entitlements --"];
         [self log:@"%@", SEDumpEntitlements()];
 
@@ -179,6 +186,9 @@
         for (NSString *s in [l subarrayWithRange:NSMakeRange(0, MIN(10u, l.count))]) {
             [self log:@"   %@", s];
         }
+      } @catch (NSException *e) {
+        [self log:@"‼️ 诊断异常: %@ — %@", e.name, e.reason];
+      }
         [self setBusy:NO];
     });
 }

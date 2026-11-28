@@ -245,10 +245,17 @@ BOOL SEGrantPath(NSString *targetPath, NSString **err) {
     NSMutableArray<NSString *> *failures = [NSMutableArray array];
 
     // 1) 先试 App Group（class 7）—— 官方 PoC 的路径
-    NSString *gid = nil;
-    NSArray *groups = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"AppGroups"];
-    if (groups.count) gid = groups.firstObject;
-    if (!gid) gid = @"group.com.yg.dfimporter";
+    // 优先用签名真正给的那个 group（和 WQFiles 一样：签名给什么就用什么）
+    NSString *gid = SEAppGroupID();
+    if (!gid) {
+        NSArray *groups = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"AppGroups"];
+        if (groups.count) gid = groups.firstObject;
+    }
+    if (!gid) {
+        // 最后按 bundle id 猜一个
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+        if (bid.length) gid = [@"group." stringByAppendingString:bid];
+    }
 
     NSURL *groupURL = nil;
     @try { groupURL = [fm containerURLForSecurityApplicationGroupIdentifier:gid]; } @catch (NSException *e) {}
@@ -278,9 +285,52 @@ BOOL SEGrantPath(NSString *targetPath, NSString **err) {
     return NO;
 }
 
-NSString *SEDumpEntitlements(void) {
-    return @"（v3 不再读 SecTask，直接看 AppGroups 配置）";
+
+// ---- 运行时 entitlements（自动发现签名真正给的 App Group）----
+typedef struct __SecTask *SecTaskRef;
+typedef SecTaskRef (*fn_t_self)(CFAllocatorRef);
+typedef CFTypeRef   (*fn_t_ent)(SecTaskRef, CFStringRef, CFErrorRef *);
+static fn_t_self p_t_self = NULL;
+static fn_t_ent  p_t_ent  = NULL;
+
+static void LoadSecTask2(void) {
+    if (p_t_self) return;
+    void *h = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
+    if (!h) h = RTLD_DEFAULT;
+    p_t_self = (fn_t_self)dlsym(h, "SecTaskCreateFromSelf");
+    p_t_ent  = (fn_t_ent)dlsym(h, "SecTaskCopyValueForEntitlement");
 }
+
+// 返回签名真正授予的 App Group（没有就返回 nil）
+NSString *SEAppGroupID(void) {
+    LoadSecTask2();
+    if (!p_t_self || !p_t_ent) return nil;
+    SecTaskRef t = p_t_self(kCFAllocatorDefault);
+    if (!t) return nil;
+    CFTypeRef v = p_t_ent(t, CFSTR("com.apple.security.application-groups"), NULL);
+    CFRelease(t);
+    if (!v) return nil;
+    NSString *res = nil;
+    if (CFGetTypeID(v) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)v) > 0) {
+        CFTypeRef s0 = CFArrayGetValueAtIndex((CFArrayRef)v, 0);
+        if (CFGetTypeID(s0) == CFStringGetTypeID()) res = [NSString stringWithString:(__bridge NSString *)s0];
+    }
+    CFRelease(v);
+    return res;
+}
+
+// 把所有 entitlements 打成可读字符串（诊断用）
+NSString *SEDumpEntitlements(void) {
+    NSMutableString *out = [NSMutableString string];
+    NSString *g = SEAppGroupID();
+    [out appendFormat:@"application-groups = %@", g ?: @"(空 —— 签名没给 App Group)"];
+    NSArray *plistGroups = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"AppGroups"];
+    if (plistGroups.count) {
+        [out appendFormat:@"\nInfo.plist AppGroups = %@", plistGroups];
+    }
+    return out;
+}
+
 
 NSArray<NSString *> *SEListDir(NSString *dir) {
     if (!SEGrantPath(dir, NULL)) return nil;

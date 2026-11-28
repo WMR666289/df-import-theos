@@ -15,7 +15,25 @@
 #import <dirent.h>
 #import <fcntl.h>
 #import <unistd.h>
-#import <Security/SecTask.h>
+#import <Security/Security.h>
+
+// SecTask 相关符号在部分 SDK 里没有头文件，这里手写声明并用 dlsym 取
+typedef struct __SecTask *SecTaskRef;
+typedef SecTaskRef (*fn_task_self)(CFAllocatorRef);
+typedef CFTypeRef   (*fn_task_ent)(SecTaskRef, CFStringRef, CFErrorRef *);
+typedef CFDictionaryRef (*fn_task_ents)(SecTaskRef, CFArrayRef, CFErrorRef *);
+
+static fn_task_self  p_task_self = NULL;
+static fn_task_ent   p_task_ent  = NULL;
+static fn_task_ents  p_task_ents = NULL;
+static void LoadSecTask(void) {
+    if (p_task_self) return;
+    void *sec = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
+    if (!sec) sec = RTLD_DEFAULT;
+    p_task_self = (fn_task_self)dlsym(sec, "SecTaskCreateFromSelf");
+    p_task_ent  = (fn_task_ent)dlsym(sec, "SecTaskCopyValueForEntitlement");
+    p_task_ents = (fn_task_ents)dlsym(sec, "SecTaskCopyValuesForEntitlements");
+}
 #import "SandboxEscape.h"
 
 typedef void *CQ;
@@ -107,9 +125,10 @@ BOOL SEInit(NSString **err) {
 // 从运行时 entitlements 读真实的 App Group ID
 static NSString *RealAppGroupID(NSString **err) {
     // ① 运行时 entitlements（最准）
-    SecTaskRef task = SecTaskCreateFromSelf(kCFAllocatorDefault);
-    if (task) {
-        CFTypeRef v = SecTaskCopyValueForEntitlement(
+    LoadSecTask();
+    SecTaskRef task = p_task_self ? p_task_self(kCFAllocatorDefault) : NULL;
+    if (task && p_task_ent) {
+        CFTypeRef v = p_task_ent(
             task, CFSTR("com.apple.security.application-groups"), NULL);
         if (v) {
             if (CFGetTypeID(v) == CFArrayGetTypeID()) {
@@ -141,9 +160,11 @@ static NSString *RealAppGroupID(NSString **err) {
 // 列出运行时所有 entitlements（诊断用）
 NSString *SEDumpEntitlements(void) {
     NSMutableString *out = [NSMutableString string];
-    SecTaskRef task = SecTaskCreateFromSelf(kCFAllocatorDefault);
-    if (!task) return @"SecTaskCreateFromSelf 失败";
-    CFDictionaryRef dict = SecTaskCopyValuesForEntitlements(task, NULL, NULL);
+    LoadSecTask();
+    if (!p_task_self || !p_task_ents) return @"SecTask 符号不可用（dlsym 失败）";
+    SecTaskRef task = p_task_self(kCFAllocatorDefault);
+    if (!task) return @"SecTaskCreateFromSelf 返回 NULL";
+    CFDictionaryRef dict = p_task_ents(task, NULL, NULL);
     if (dict) {
         [out appendFormat:@"%@", (__bridge NSDictionary *)dict];
         CFRelease(dict);

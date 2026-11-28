@@ -1,88 +1,36 @@
-name: Build IPA (Theos Docker)
+name: Build IPA (Linux)
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    container:
-      image: xkou/theos:latest
-      options: --user root
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Show env
+      - name: Install toolchain
         run: |
-          echo "THEOS=$THEOS"
-          ls "$THEOS" | head -20
-          ls "$THEOS/toolchain" 2>/dev/null || echo "no toolchain dir"
-          ls "$THEOS/sdks" 2>/dev/null || echo "no sdks dir"
-          which clang || true
-          clang --version 2>&1 | head -3 || true
-          which ldid || true
-
-      - name: Install deps
-        run: |
-          apt-get update -qq
-          apt-get install -y -qq git make curl xz-utils zip unzip libssl-dev libplist-dev pkg-config zlib1g-dev 2>/dev/null || true
-
-      - name: Ensure SDK
-        run: |
-          mkdir -p "$THEOS/sdks"
-          if ! ls "$THEOS"/sdks/*.sdk >/dev/null 2>&1; then
-            git clone --depth 1 https://github.com/theos/sdks.git /tmp/sdks
-            cp -r /tmp/sdks/*.sdk "$THEOS/sdks/" 2>/dev/null || true
-          fi
-          ls -d "$THEOS"/sdks/* 2>/dev/null | head
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld zip curl file
+          clang --version | head -1
+          ld64.lld --version || true
 
       - name: Build
         run: |
-          cd DeltaForceImporter
-          export PATH="$THEOS/bin:$PATH"
-          make clean || true
-          make package FINALPACKAGE=1 2>&1 | tee /tmp/build.log | tail -100
+          chmod +x build.sh
+          bash build.sh
 
-      - name: Locate app
-        if: always()
+      - name: Show result
         run: |
-          echo "=== .theos tree ==="
-          find DeltaForceImporter/.theos -maxdepth 4 -type d 2>/dev/null | head -40
-          echo "=== .app ==="
-          find DeltaForceImporter -name "*.app" -type d 2>/dev/null || true
-          echo "=== deb ==="
-          find DeltaForceImporter -name "*.deb" 2>/dev/null || true
+          ls -lh build/DeltaForceImporter.ipa
+          unzip -l build/DeltaForceImporter.ipa | head -20
 
-      - name: Package IPA
-        run: |
-          set -e
-          APP=$(find DeltaForceImporter -name "*.app" -type d | head -1)
-          echo "APP=$APP"
-          if [ -z "$APP" ]; then echo "未找到 .app"; exit 1; fi
-          ls -la "$APP"
-          rm -rf Payload DeltaForceImporter.ipa
-          mkdir -p Payload
-          cp -r "$APP" Payload/
-          zip -qr DeltaForceImporter.ipa Payload
-          ls -lh DeltaForceImporter.ipa
-
-      - name: Upload IPA
-        if: success()
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: DeltaForceImporter-ipa
-          path: DeltaForceImporter.ipa
+          path: build/DeltaForceImporter.ipa
           retention-days: 30
-
-      - name: Upload logs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: /tmp/build.log
-          retention-days: 7
-          if-no-files-found: ignore

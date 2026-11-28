@@ -15,7 +15,19 @@
 #import <dirent.h>
 #import <fcntl.h>
 #import <unistd.h>
-#include <xpc/xpc.h>
+// theos 的 SDK 里没有 xpc 头，手写声明 + dlsym
+typedef void *xpc_object_t;
+typedef xpc_object_t (*fn_xpc_str)(const char *);
+typedef void         (*fn_xpc_rel)(xpc_object_t);
+static fn_xpc_str p_xpc_str = NULL;
+static fn_xpc_rel p_xpc_rel = NULL;
+static void LoadXpc(void) {
+    if (p_xpc_str) return;
+    void *h = dlopen("/usr/lib/system/libxpc.dylib", RTLD_LAZY);
+    if (!h) h = RTLD_DEFAULT;
+    p_xpc_str = (fn_xpc_str)dlsym(h, "xpc_string_create");
+    p_xpc_rel = (fn_xpc_rel)dlsym(h, "xpc_release");
+}
 #import "SandboxEscape.h"
 
 // ---- 私有符号类型 ----
@@ -156,13 +168,15 @@ static BOOL QueryEscape(uint64_t classID, NSString *ident, NSString *caches,
 
         p_set_class(q, classID);
         if (classID == 7 && p_set_gid) {
-            xpc_object_t x = xpc_string_create([ident UTF8String]);
+            LoadXpc();
+            xpc_object_t x = p_xpc_str ? p_xpc_str([ident UTF8String]) : NULL;
             p_set_gid(q, x);
-            xpc_release(x);
+            if (p_xpc_rel && x) p_xpc_rel(x);
         } else if (p_set_idents) {
-            xpc_object_t x = xpc_string_create([ident UTF8String]);
+            LoadXpc();
+            xpc_object_t x = p_xpc_str ? p_xpc_str([ident UTF8String]) : NULL;
             p_set_idents(q, x);
-            xpc_release(x);
+            if (p_xpc_rel && x) p_xpc_rel(x);
         }
         p_set_part(q, 3);              // 3 = Library/Caches
         p_set_flags(q, flags[fi]);

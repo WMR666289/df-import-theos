@@ -11,6 +11,11 @@
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <sandbox.h>
+
+// 部分 SDK 的 sandbox.h 没有导出这两个，手动声明
+extern int64_t sandbox_extension_consume(const char *token);
+extern void    sandbox_extension_release(int64_t handle);
+
 #import <sys/stat.h>
 #import <dirent.h>
 #import <fcntl.h>
@@ -286,10 +291,10 @@ NSString *SEResolvePaksDir(NSString **err) {
         NSArray *direct = [fm contentsOfDirectoryAtPath:base error:nil];
         if (direct) {
             for (NSString *d in direct) {
-                NSString *app = [NSString stringWithFormat:@%@/%@/DeltaForceClient.app, base, d];
+                NSString *app = [NSString stringWithFormat:@"%@/%@/DeltaForceClient.app", base, d];
                 if ([fm fileExistsAtPath:app]) {
                     NSString *paks = [app stringByAppendingPathComponent:
-                                      @cookeddata/deltaforce/content/paks];
+                                      @"cookeddata/deltaforce/content/paks"];
                     if ([fm fileExistsAtPath:paks]) return paks;
                 }
             }

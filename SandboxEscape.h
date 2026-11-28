@@ -20,3 +20,6 @@ NSString *SELastError(void);
 
 /// 打印运行时 entitlements（诊断用，判断 App Group 有没有被签名工具保留）
 NSString *SEDumpEntitlements(void);
+
+/// 签名真正授予的 App Group（没有返回 nil）
+NSString *SEAppGroupID(void);
